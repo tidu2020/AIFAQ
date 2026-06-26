@@ -19,8 +19,8 @@ knowledge_base = {
     "什么是神经网络": "神经网络是一种模拟生物神经元结构的计算模型，由输入层、隐藏层、输出层组成，通过权重和激活函数处理信息。",
     "什么是过拟合": "过拟合指模型在训练集上表现过好，但在测试集或新数据上泛化能力差，常通过正则化、增加数据、Dropout 等方式缓解。",
     "什么是梯度下降": "梯度下降是一种优化算法，通过沿损失函数负梯度方向迭代更新参数，以最小化损失函数，是训练神经网络的核心方法。",
-    "什么是卷积神经网络": "卷积神经网络（CNN）是一种带有卷积层和池化层的深度学习模型，特别适用于图像识别、计算机视觉等任务。",
-    "什么是循环神经网络": "循环神经网络（RNN）通过隐藏状态保存历史信息，适合处理序列数据，如自然语言处理、时间序列预测。",
+    "什么是卷积神经网络（CNN）": "卷积神经网络（CNN）是一种带有卷积层和池化层的深度学习模型，特别适用于图像识别、计算机视觉等任务。",
+    "什么是循环神经网络（RNN）": "循环神经网络（RNN）通过隐藏状态保存历史信息，适合处理序列数据，如自然语言处理、时间序列预测。",
     "什么是自然语言处理": "自然语言处理（NLP）是让计算机理解、生成和处理人类自然语言的技术，典型应用包括机器翻译、问答系统、文本分类。",
     "什么是强化学习": "强化学习通过智能体与环境交互，根据奖励信号学习最优策略，典型例子为 AlphaGo 和机器人控制。",
     "什么是决策树": "决策树是一种基于树形结构进行决策的监督学习算法，内部节点为特征测试，叶子节点为类别或值，易于理解和解释。",
@@ -45,19 +45,28 @@ STOP_WORDS = {
     "介", "绍", "种", "类", "样", "些", "此", "该", "某", "每", "各", "另",
     "说", "讲", "谈", "论", "请", "能", "可", "会", "应", "该", "要", "想",
     "有", "无", "没", "不", "未", "已", "曾", "正", "将", "且", "并", "或",
+    # 疑问/语气/动作单字（"怎么办"、"是什么"等高频噪声字）
+    "么", "怎", "办", "啥", "吗", "呢", "吧", "哦", "呀", "哎",
+    "啥", "哪", "谁", "哪", "几", "多", "少", "什",
 }
 
 
 def extract_keywords(text):
-    """从文本中提取核心关键词：双字词为主，单字/英文/数字为辅，严格过滤停用词。"""
+    """从文本中提取核心关键词：双字词为主，单字/英文/数字为辅，严格过滤停用词。
+
+    返回 (keywords, bigram_keywords) 二元组:
+      - keywords: 全部关键词集合（含单字+双字+英文）
+      - bigram_keywords: 仅双字关键词集合（用于强匹配，避免单字噪声）
+    """
     tokens = re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fa5]", text)
     chinese_chars = [t for t in tokens if re.match(r"[\u4e00-\u9fa5]", t)]
     keywords = set()
+    bigrams = set()
     # 单字关键词：仅保留非停用字
     for ch in chinese_chars:
         if ch not in STOP_WORDS:
             keywords.add(ch)
-    # 双字关键词：双字中任一字为停用字则跳过，避免"一下"、"下知"等无意义组合
+    # 双字关键词：双字中任一字为停用字则跳过
     for i in range(len(chinese_chars) - 1):
         a, b = chinese_chars[i], chinese_chars[i + 1]
         if a in STOP_WORDS or b in STOP_WORDS:
@@ -65,15 +74,27 @@ def extract_keywords(text):
         bi = a + b
         if bi not in STOP_WORDS:
             keywords.add(bi)
+            bigrams.add(bi)
     # 英文/数字关键词
     for t in tokens:
         if re.match(r"[A-Za-z0-9]+", t) and t.lower() not in STOP_WORDS:
             keywords.add(t.lower())
-    return keywords
+    return keywords, bigrams
+
+
+def _build_index():
+    """构建知识库索引，返回 (question_keywords, question_bigrams)。"""
+    qk = {}
+    qb = {}
+    for q in knowledge_base.keys():
+        kws, bis = extract_keywords(q)
+        qk[q] = kws
+        qb[q] = bis
+    return qk, qb
 
 
 # 每个知识库问题对应的核心关键词集合
-question_keywords = {q: extract_keywords(q) for q in knowledge_base.keys()}
+question_keywords, question_bigrams = _build_index()
 
 # 所有核心关键词的集合（自动去重）
 all_keywords = set()
@@ -91,20 +112,39 @@ for q, kws in question_keywords.items():
 # 三、问答匹配：关键词集合求交集，交集最大者即最佳匹配
 # ============================================================
 def match_answer(user_question):
-    """根据用户问题返回最佳匹配答案，未匹配返回提示语。"""
-    user_kws = extract_keywords(user_question)
+    """根据用户问题返回最佳匹配答案，未匹配返回提示语。
+
+    匹配策略（双轨强匹配，避免单字噪声）：
+      1. 提取用户问题的双字关键词集合 user_bigrams
+      2. 与每个知识库问题的双字关键词集合求交集
+      3. 取双字交集最大者为最佳匹配
+      4. 若所有双字交集均为空（即无实义词命中），视为未匹配
+      5. 特殊：纯英文提问（如"CNN"）按全部关键词集合匹配
+    """
+    user_kws, user_bigrams = extract_keywords(user_question)
     if not user_kws:
         return "抱歉，未找到相关答案，请尝试其他问题"
 
     best_question = None
     best_score = 0
-    for q, q_kws in question_keywords.items():
-        # 关键词集合求交集
-        intersection = user_kws & q_kws
-        score = len(intersection)
-        if score > best_score:
-            best_score = score
-            best_question = q
+
+    # 主策略：双字关键词交集（实义匹配，抗噪声）
+    if user_bigrams:
+        for q, q_bis in question_bigrams.items():
+            intersection = user_bigrams & q_bis
+            score = len(intersection)
+            if score > best_score:
+                best_score = score
+                best_question = q
+
+    # 兜底：纯英文/数字提问（无双字但有关键词），按全部关键词集合匹配
+    if best_question is None and not user_bigrams:
+        for q, q_kws in question_keywords.items():
+            intersection = user_kws & q_kws
+            score = len(intersection)
+            if score > best_score:
+                best_score = score
+                best_question = q
 
     if best_question is None or best_score == 0:
         return "抱歉，未找到相关答案，请尝试其他问题"
