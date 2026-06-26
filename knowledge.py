@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 知识库与问答匹配逻辑模块
-作者: 朱龙臻
-学号: 2580201251033
+
 """
 
 import re
@@ -40,21 +39,30 @@ knowledge_base = {
 STOP_WORDS = {
     "什么", "是", "的", "在", "和", "与", "及", "了", "吗", "呢", "啊",
     "作用", "区别", "之间", "中", "等", "主要", "通常", "一般", "如何", "怎么",
+    # 无实义单字（防止噪声匹配）
+    "一", "下", "上", "个", "们", "这", "那", "之", "其", "也", "都", "就",
+    "把", "被", "让", "给", "到", "从", "对", "为", "以", "于", "而", "及",
+    "介", "绍", "种", "类", "样", "些", "此", "该", "某", "每", "各", "另",
+    "说", "讲", "谈", "论", "请", "能", "可", "会", "应", "该", "要", "想",
+    "有", "无", "没", "不", "未", "已", "曾", "正", "将", "且", "并", "或",
 }
 
 
 def extract_keywords(text):
-    """从文本中提取核心关键词：单字 + 双字组合 + 英文/数字，过滤停用词。"""
+    """从文本中提取核心关键词：双字词为主，单字/英文/数字为辅，严格过滤停用词。"""
     tokens = re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fa5]", text)
     chinese_chars = [t for t in tokens if re.match(r"[\u4e00-\u9fa5]", t)]
     keywords = set()
-    # 单字关键词
+    # 单字关键词：仅保留非停用字
     for ch in chinese_chars:
         if ch not in STOP_WORDS:
             keywords.add(ch)
-    # 双字关键词（更精准）
+    # 双字关键词：双字中任一字为停用字则跳过，避免"一下"、"下知"等无意义组合
     for i in range(len(chinese_chars) - 1):
-        bi = chinese_chars[i] + chinese_chars[i + 1]
+        a, b = chinese_chars[i], chinese_chars[i + 1]
+        if a in STOP_WORDS or b in STOP_WORDS:
+            continue
+        bi = a + b
         if bi not in STOP_WORDS:
             keywords.add(bi)
     # 英文/数字关键词
